@@ -44,9 +44,13 @@ class NGramModel:
 
         self.ngram_order = int(os.getenv("NGRAM_ORDER", "4"))
         self.unk_threshold = int(os.getenv("UNK_THRESHOLD", "3"))
-        self.smoothing_enabled = self._to_bool(os.getenv("SMOOTHING_ENABLED", "false"))
-        self.smoothing_method = os.getenv("SMOOTHING_METHOD", "jelinek_mercer").strip().lower()
-        self.jm_lambda = self._clamp_probability(os.getenv("JM_LAMBDA", "0.7"))
+        smoothing_enabled_raw = os.getenv("SMOOTHING_ENABLED", "false")
+        smoothing_method_raw = os.getenv("SMOOTHING_METHOD", "jelinek_mercer")
+        jm_lambda_raw = os.getenv("JM_LAMBDA", "0.7")
+
+        self.smoothing_enabled = self._to_bool(smoothing_enabled_raw or "false")
+        self.smoothing_method = (smoothing_method_raw or "jelinek_mercer").strip().lower()
+        self.jm_lambda = self._clamp_probability(jm_lambda_raw or "0.7")
 
         self.vocab: List[str] = []
         self.vocab_set: set[str] = set()

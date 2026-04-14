@@ -68,12 +68,12 @@ def _read_config() -> Dict[str, str]:
         "MODEL",
         "VOCAB",
         "TOP_K",
-        "LOG_LEVEL",
     ]
 
     config: Dict[str, str] = {}
     for key in required_keys:
         config[key] = os.environ[key]
+    config["LOG_LEVEL"] = os.getenv("LOG_LEVEL", "INFO")
     return config
 
 
