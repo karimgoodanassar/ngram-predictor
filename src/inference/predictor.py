@@ -7,9 +7,13 @@ predicted next words sorted by probability.
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import List, Sequence
 import os
+
+
+logger = logging.getLogger(__name__)
 
 
 class Predictor:
@@ -65,7 +69,15 @@ class Predictor:
         vocab_set = getattr(self.model, "vocab_set", set())
         if not vocab_set:
             return list(context)
-        return [token if token in vocab_set else "<UNK>" for token in context]
+
+        mapped_tokens: List[str] = []
+        for token in context:
+            if token in vocab_set:
+                mapped_tokens.append(token)
+                continue
+            logger.warning("OOV word encountered at inference time: %s", token)
+            mapped_tokens.append("<UNK>")
+        return mapped_tokens
 
     def predict_next(self, text: str, k: int | None = None) -> List[str]:
         """Return top-k next-word predictions sorted by descending probability.
@@ -79,16 +91,28 @@ class Predictor:
             A list of predicted next-word strings sorted by probability from high
             to low. Returns an empty list when no candidates are found.
         """
-        context_tokens = self.normalize(text)
-        mapped_context = self.map_oov(context_tokens)
+        try:
+            if not text or not text.strip():
+                raise ValueError("Input text is empty. Please type at least one word.")
 
-        probabilities = self.model.lookup(mapped_context)
-        if not probabilities:
-            return []
+            logger.info("Running inference for input with %s characters", len(text.strip()))
+            context_tokens = self.normalize(text)
+            mapped_context = self.map_oov(context_tokens)
 
-        top_k = self.top_k if k is None else max(int(k), 0)
-        ranked = sorted(probabilities.items(), key=lambda item: item[1], reverse=True)
-        return [word for word, _prob in ranked[:top_k]]
+            probabilities = self.model.lookup(mapped_context)
+            if not probabilities:
+                logger.info("No predictions found for context")
+                return []
+
+            top_k = self.top_k if k is None else max(int(k), 0)
+            ranked = sorted(probabilities.items(), key=lambda item: item[1], reverse=True)
+            logger.info("Returning %s predictions", min(top_k, len(ranked)))
+            return [word for word, _prob in ranked[:top_k]]
+        except ValueError as exc:
+            if str(exc) == "Input text is empty. Please type at least one word.":
+                logger.error(str(exc))
+                return []
+            raise
 
     def _read_env_file(self, env_path: Path) -> dict[str, str]:
         """Read key-value pairs from a .env file.

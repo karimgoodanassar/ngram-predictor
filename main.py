@@ -3,12 +3,18 @@
 from __future__ import annotations
 import argparse
 import importlib
+import logging
 import os
 from pathlib import Path
+import sys
 from typing import Dict, Iterable, List
 from src.data_prep.normalizer import Normalizer
+from src.evaluation.evaluator import Evaluator
 from src.inference.predictor import Predictor
 from src.model.ngram_model import NGramModel
+
+
+logger = logging.getLogger(__name__)
 
 
 def _load_environment(env_path: Path) -> None:
@@ -54,15 +60,38 @@ def _read_config() -> Dict[str, str]:
     Returns:
         Dictionary of resolved path and inference settings.
     """
-    return {
-        "TRAIN_RAW_DIR": os.getenv("TRAIN_RAW_DIR", "data/raw/train/"),
-        "EVAL_RAW_DIR": os.getenv("EVAL_RAW_DIR", "data/raw/eval/"),
-        "TRAIN_TOKENS": os.getenv("TRAIN_TOKENS", "data/processed/train_tokens.txt"),
-        "EVAL_TOKENS": os.getenv("EVAL_TOKENS", "data/processed/eval_tokens.txt"),
-        "MODEL": os.getenv("MODEL", "data/model/model.json"),
-        "VOCAB": os.getenv("VOCAB", "data/model/vocab.json"),
-        "TOP_K": os.getenv("TOP_K", "3"),
-    }
+    required_keys = [
+        "TRAIN_RAW_DIR",
+        "EVAL_RAW_DIR",
+        "TRAIN_TOKENS",
+        "EVAL_TOKENS",
+        "MODEL",
+        "VOCAB",
+        "TOP_K",
+        "LOG_LEVEL",
+    ]
+
+    config: Dict[str, str] = {}
+    for key in required_keys:
+        config[key] = os.environ[key]
+    return config
+
+
+def _configure_logging() -> None:
+    """Configure application-wide logging from environment.
+
+    Parameters:
+        None.
+
+    Returns:
+        None.
+    """
+    log_level = os.getenv("LOG_LEVEL", "INFO").upper()
+    logging.basicConfig(
+        level=getattr(logging, log_level, logging.INFO),
+        format="%(asctime)s [%(levelname)s] %(message)s",
+        force=True,
+    )
 
 
 def _tokenize_books(normalizer: Normalizer, folder_path: str) -> List[List[str]]:
@@ -106,13 +135,17 @@ def _run_dataprep(normalizer: Normalizer, config: Dict[str, str]) -> None:
     Returns:
         None.
     """
+    logger.info("Data prep started")
     train_sentences = _tokenize_books(normalizer, config["TRAIN_RAW_DIR"])
     normalizer.save(train_sentences, config["TRAIN_TOKENS"])
+    logger.info("Saved %s training sentences", len(train_sentences))
 
     eval_dir = Path(config["EVAL_RAW_DIR"])
     if eval_dir.exists() and any(eval_dir.glob("*.txt")):
         eval_sentences = _tokenize_books(normalizer, config["EVAL_RAW_DIR"])
         normalizer.save(eval_sentences, config["EVAL_TOKENS"])
+        logger.info("Saved %s evaluation sentences", len(eval_sentences))
+    logger.info("Data prep finished")
 
 
 def _run_model(model: NGramModel, config: Dict[str, str]) -> None:
@@ -125,11 +158,49 @@ def _run_model(model: NGramModel, config: Dict[str, str]) -> None:
     Returns:
         None.
     """
+    logger.info("Model training started")
     token_file = config["TRAIN_TOKENS"]
     model.build_vocab(token_file)
     model.build_counts_and_probabilities(token_file)
     model.save_model(config["MODEL"])
     model.save_vocab(config["VOCAB"])
+    logger.info("Model training finished")
+
+
+def _run_evaluation(
+    model: NGramModel,
+    normalizer: Normalizer,
+    config: Dict[str, str],
+) -> None:
+    """Run held-out corpus perplexity evaluation.
+
+    Parameters:
+        model: NGramModel instance.
+        normalizer: Normalizer instance.
+        config: Runtime configuration mapping.
+
+    Returns:
+        None.
+    """
+    logger.info("Evaluation started")
+    model_path = Path(config["MODEL"])
+    vocab_path = Path(config["VOCAB"])
+    eval_dir = Path(config["EVAL_RAW_DIR"])
+
+    if not (model_path.exists() and vocab_path.exists()):
+        logger.error("Model files not found. Run '--step model' first.")
+        raise FileNotFoundError("Model files not found. Run '--step model' first.")
+
+    if not eval_dir.exists() or not any(eval_dir.glob("*.txt")):
+        logger.error("Evaluation corpus not found in %s", eval_dir)
+        raise FileNotFoundError(
+            f"Evaluation corpus not found in {eval_dir}. Add a .txt file to EVAL_RAW_DIR first."
+        )
+
+    model.load(str(model_path), str(vocab_path))
+    evaluator = Evaluator(model, normalizer)
+    evaluator.run(str(eval_dir))
+    logger.info("Evaluation finished")
 
 
 def _print_predictions(predictions: Iterable[str]) -> None:
@@ -158,11 +229,11 @@ def _run_inference_loop(predictor: Predictor, top_k: int) -> None:
         try:
             user_input = input("> ").strip()
         except EOFError:
-            print("Goodbye.")
+            logger.info("Inference loop ended by EOF")
             break
 
         if user_input.lower() in {"quit", "exit"}:
-            print("Goodbye.")
+            logger.info("Inference loop ended by user request")
             break
 
         predictions = predictor.predict_next(user_input, k=top_k)
@@ -182,15 +253,21 @@ def main() -> None:
     parser.add_argument(
         "--step",
         required=True,
-        choices=["dataprep", "model", "inference", "all"],
-        help="Pipeline step to run: dataprep, model, inference, or all",
+        choices=["dataprep", "model", "evaluate", "inference", "all"],
+        help="Pipeline step to run: dataprep, model, evaluate, inference, or all",
     )
     args = parser.parse_args()
 
     project_root = Path(__file__).resolve().parent
     env_path = project_root / "config" / ".env"
     _load_environment(env_path)
-    config = _read_config()
+    _configure_logging()
+    try:
+        config = _read_config()
+    except KeyError as exc:
+        missing_key = str(exc).strip("\"")
+        logger.error("Missing config variable: %s. Check config/.env.", missing_key)
+        sys.exit(1)
 
     normalizer = Normalizer()
     model = NGramModel()
@@ -201,11 +278,16 @@ def main() -> None:
     if args.step in {"model", "all"}:
         _run_model(model, config)
 
+    if args.step == "evaluate":
+        _run_evaluation(model, normalizer, config)
+
     if args.step in {"inference", "all"}:
+        logger.info("Inference started")
         model_path = Path(config["MODEL"])
         vocab_path = Path(config["VOCAB"])
 
         if not (model_path.exists() and vocab_path.exists()):
+            logger.error("Model files not found. Run '--step model' (or '--step all') first.")
             raise FileNotFoundError(
                 "Model files not found. Run '--step model' (or '--step all') first."
             )
@@ -219,4 +301,4 @@ if __name__ == "__main__":
     try:
         main()
     except KeyboardInterrupt:
-        print("\nGoodbye.")
+        logger.info("Interrupted by user")

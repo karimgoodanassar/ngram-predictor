@@ -6,9 +6,13 @@ pipeline and also exposes `normalize(text)` for inference-time input cleaning.
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 import re
 from typing import Iterable, List, Sequence
+
+
+logger = logging.getLogger(__name__)
 
 
 class Normalizer:
@@ -33,15 +37,23 @@ class Normalizer:
             A single string containing all loaded files joined by blank lines.
             Returns an empty string when no .txt files are found.
         """
-        folder = Path(folder_path)
-        if not folder.exists() or not folder.is_dir():
-            raise FileNotFoundError(f"Folder not found: {folder_path}")
+        logger.info("Loading raw text files from %s", folder_path)
+        try:
+            folder = Path(folder_path)
+            if not folder.exists() or not folder.is_dir():
+                raise FileNotFoundError(folder_path)
 
-        texts: List[str] = []
-        for file_path in sorted(folder.glob("*.txt")):
-            texts.append(file_path.read_text(encoding="utf-8", errors="ignore"))
+            texts: List[str] = []
+            for file_path in sorted(folder.glob("*.txt")):
+                texts.append(file_path.read_text(encoding="utf-8", errors="ignore"))
 
-        return "\n\n".join(texts)
+            logger.info("Loaded %s text files from %s", len(texts), folder_path)
+            return "\n\n".join(texts)
+        except FileNotFoundError as exc:
+            logger.error("Folder not found: %s. Check TRAIN_RAW_DIR in config/.env.", folder_path)
+            raise FileNotFoundError(
+                f"Folder not found: {folder_path}. Check TRAIN_RAW_DIR in config/.env."
+            ) from exc
 
     def strip_gutenberg(self, text: str) -> str:
         """Remove Project Gutenberg header and footer from a text block.
@@ -84,10 +96,10 @@ class Normalizer:
         Returns:
             Text without punctuation. Sentence-ending punctuation (. ! ?) is first
             converted to newlines to preserve sentence boundaries for later
-            sentence tokenization.
+            sentence tokenization. Underscores are also removed.
         """
         text = re.sub(r"[.!?]+", "\n", text)
-        return re.sub(r"[^\w\s\n]", " ", text)
+        return re.sub(r"[^\w\s\n]|_", " ", text)
 
     def remove_numbers(self, text: str) -> str:
         """Remove numeric characters from text.
