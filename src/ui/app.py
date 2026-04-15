@@ -5,7 +5,13 @@ from __future__ import annotations
 import importlib
 import os
 from pathlib import Path
+import sys
 from typing import Dict, List
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.data_prep.normalizer import Normalizer
 from src.inference.predictor import Predictor
@@ -108,23 +114,33 @@ class PredictorUI:
 
         st.set_page_config(page_title="N-Gram Predictor", page_icon="📚", layout="centered")
         st.title("N-Gram Next-Word Predictor")
-        st.caption("Type a short prompt to get the most likely next tokens.")
+        st.caption("Predictions refresh automatically as your prompt changes.")
+
+        if "latest_predictions" not in st.session_state:
+            st.session_state["latest_predictions"] = []
+        if "last_prompt" not in st.session_state:
+            st.session_state["last_prompt"] = ""
+        if "last_top_k" not in st.session_state:
+            st.session_state["last_top_k"] = None
 
         default_k = int(getattr(self.predictor, "top_k", 3))
         top_k = st.slider("Number of predictions", min_value=1, max_value=10, value=default_k)
 
         prompt = st.text_input("Prompt", placeholder="e.g., sherlock holmes")
-        submitted = st.button("Predict", type="primary")
 
-        if not submitted:
+        if not prompt.strip():
+            st.info("Type at least one word to see predictions.")
+            st.session_state["latest_predictions"] = []
+            st.session_state["last_prompt"] = ""
+            st.session_state["last_top_k"] = top_k
             return
 
-        cleaned_prompt = prompt.strip()
-        if not cleaned_prompt:
-            st.warning("Enter a prompt before predicting.")
-            return
+        if prompt != st.session_state["last_prompt"] or top_k != st.session_state["last_top_k"]:
+            st.session_state["latest_predictions"] = self.get_predictions(prompt, k=top_k)
+            st.session_state["last_prompt"] = prompt
+            st.session_state["last_top_k"] = top_k
 
-        predictions = self.get_predictions(cleaned_prompt, k=top_k)
+        predictions = st.session_state["latest_predictions"]
         if not predictions:
             st.info("No predictions found for that context.")
             return
